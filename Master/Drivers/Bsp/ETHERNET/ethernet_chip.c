@@ -538,6 +538,26 @@ int dm9162_init(void)
     // 关键!!! 等待PHY芯片初始化完成
     HAL_Delay(4000);
 
+    /* 状态寄存器读到非零后再配置并启动 MAC，超时仍可由主循环重试。 */
+    uint32_t start_ms = HAL_GetTick();
+    uint32_t phy_status;
+    for (;;)
+    {
+        if (ETHCHIP.io.readreg(ETHCHIP.devaddr, ETH_CHIP_PHYSCSR, &phy_status) < 0)
+        {
+            return -1;
+        }
+        if (phy_status != 0U)
+        {
+            break;
+        }
+        if ((uint32_t)(HAL_GetTick() - start_ms) >= 1000U)
+        {
+            return -1;
+        }
+        HAL_Delay(1U);
+    }
+
     /* 获取链路状态 */
     phy_link_state = eth_chip_get_link_state(&ETHCHIP);
 
@@ -592,18 +612,6 @@ int dm9162_init(void)
 
     /* 启动ETH */
     if (HAL_ETH_Start(&g_eth_handler) != HAL_OK)
-    {
-        return -1;
-    }
-
-    /* 检查MCU与PHY芯片通信成功 */
-    uint32_t timeout = 1000;
-    while (!ethernet_read_phy(ETH_CHIP_PHYSCSR) && timeout--)
-    {
-        HAL_Delay(1);
-    }
-
-    if (timeout == 0)
     {
         return -1;
     }

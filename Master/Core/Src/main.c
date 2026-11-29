@@ -86,6 +86,7 @@ volatile uint8_t g_nc_running = 0;               // [运行/观测] 数控插补
 volatile uint8_t g_nc_master_fault_reported = 0; // [运行/观测] TIM3 中断检测到主站失能/故障的锁存标志
 volatile uint32_t g_nc_cycle_counter = 0;        // [调试观测] 本次运行累计执行的数控插补拍数（空闲时不递增）
 static uint8_t s_nc_reset_pending = 0;           // [运行] 标记复位流程进行中，等主站回到 NOT_READY 后清理内核状态
+static uint32_t s_nc_reset_request_cycle;        // [运行] 复位命令入槽后记录的主站拍号
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -278,43 +279,54 @@ int main(void)
         {
             uint32_t cmd = g_nc_enable_cmd;
             g_nc_enable_cmd = 0U;
-            if (cmd == 1U)
+            if (cmd == 1U && s_nc_reset_pending == 0U && g_nc_reset_cmd == 0U)
             {
                 (void)mc_requestCommand(MC_CMD_ENABLE);
             }
-            else if (cmd == 2U)
+            else if (cmd == 2U && !mc_requestCommand(MC_CMD_DISABLE))
             {
-                (void)mc_requestCommand(MC_CMD_DISABLE);
+                /* 复位命令仍占槽时，保留人工去使能请求到下一轮。 */
+                g_nc_enable_cmd = 2U;
             }
         }
 
-        if (g_nc_reset_cmd != 0U)
+        if (g_nc_reset_cmd != 0U && s_nc_reset_pending == 0U)
         {
-            g_nc_reset_cmd = 0U;
             MACHINE_STATE mc_state = mc_getState();
             if (mc_state == MC_STATE_FAULT && mc_getError() != MC_ERROR_CONFIG)
             {
+                /* 命令槽忙时保留请求。入槽后再取拍号，避免把消费命令前的 FAULT 当作复位失败。 */
                 if (mc_requestCommand(MC_CMD_RESET))
                 {
+                    SMachineControlSnapshot snapshot;
+                    mc_getSnapshot(&snapshot);
+                    s_nc_reset_request_cycle = snapshot.unCycleCount;
                     s_nc_reset_pending = 1U;
                 }
             }
-            else if (mc_state != MC_STATE_RESETTING && g_nc_running == 0U)
+            else
             {
-                ncResetKernel();
+                g_nc_reset_cmd = 0U;
+                if (mc_state != MC_STATE_FAULT && mc_state != MC_STATE_RESETTING && g_nc_running == 0U)
+                {
+                    ncResetKernel();
+                }
             }
         }
 
         if (s_nc_reset_pending != 0U)
         {
-            MACHINE_STATE mc_state = mc_getState();
-            if (mc_state == MC_STATE_NOT_READY)
+            g_nc_reset_cmd = 0U;
+            SMachineControlSnapshot snapshot;
+            mc_getSnapshot(&snapshot);
+            if (snapshot.eState == MC_STATE_NOT_READY)
             {
                 ncResetKernel();
                 s_nc_reset_pending = 0U;
             }
-            else if (mc_state == MC_STATE_FAULT)
+            else if (snapshot.eState == MC_STATE_FAULT && snapshot.unCycleCount != s_nc_reset_request_cycle)
             {
+                /* 后续周期仍为故障态，保留报警，等待人工重试。 */
                 s_nc_reset_pending = 0U;
             }
         }
