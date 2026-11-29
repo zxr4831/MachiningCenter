@@ -79,13 +79,13 @@ FILE* pWriteFid = NULL;
 extern uint32 timeji;
 
 /* zxr: CubeIDE 现场表达式调试控制：g_nc_enable_cmd(1=使能,2=去使能)、g_nc_start_cmd(1=启动)、g_nc_reset_cmd(1=复位)，消费后清零。 */
-volatile uint32_t g_nc_enable_cmd = 0;
-volatile uint32_t g_nc_start_cmd = 0;
-volatile uint32_t g_nc_reset_cmd = 0;
-volatile uint8_t g_nc_running = 0;
-volatile uint8_t g_nc_master_fault_reported = 0;
-volatile uint32_t g_nc_cycle_counter = 0;
-static uint8_t s_nc_reset_pending = 0;
+volatile uint32_t g_nc_enable_cmd = 0;           // [调试写入] 1=整组使能，2=整组去使能（消费后清零）
+volatile uint32_t g_nc_start_cmd = 0;            // [调试写入] 1=启动内置 G 代码运行（消费后清零）
+volatile uint32_t g_nc_reset_cmd = 0;            // [调试写入] 1=触发故障复位（消费后清零）
+volatile uint8_t g_nc_running = 0;               // [运行/观测] 数控插补运行中标志（1=运行，0=停止）
+volatile uint8_t g_nc_master_fault_reported = 0; // [运行/观测] TIM3 中断检测到主站失能/故障的锁存标志
+volatile uint32_t g_nc_cycle_counter = 0;        // [调试观测] 本次运行累计执行的数控插补拍数（空闲时不递增）
+static uint8_t s_nc_reset_pending = 0;           // [运行] 标记复位流程进行中，等主站回到 NOT_READY 后清理内核状态
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/

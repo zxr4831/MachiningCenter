@@ -62,23 +62,23 @@ typedef struct
 } SAxisDriver;
 
 /* 内部静态变量 */
-static SAxisDriver s_SAxisDrivers[AXIS_MAX_NUM];
-static uint8_t s_ucActiveAxisCount = 0;
-static bool s_bIsSystemInitialized = false;
-static uint32_t s_unLostWkcCount = 0;
-static uint32_t s_unConsecutiveLostWkc = 0;
-static bool s_bBusLost = false;
-static bool s_bLastFeedbackValid = false;
+static SAxisDriver s_SAxisDrivers[AXIS_MAX_NUM]; // [运行] 轴层本地缓存（独立于 s_cIoMap，每 1ms 拍随 PDO 双向拷贝）
+static uint8_t s_ucActiveAxisCount = 0;          // [运行] 当前已绑定的在线轴数
+static bool s_bIsSystemInitialized = false;      // [运行] 轴层系统是否已初始化成功
+static uint32_t s_unLostWkcCount = 0;            // [运行/观测] 累计 WKC 丢帧次数（上层用来判本拍是否新丢帧）
+static uint32_t s_unConsecutiveLostWkc = 0;      // [运行] 连续丢帧计数（满 5 拍置位总线掉线）
+static bool s_bBusLost = false;                  // [运行/观测] 总线掉线锁存标志
+static bool s_bLastFeedbackValid = false;        // [运行] 最近一次 PDO 接收的 WKC 是否达标
 
 /* zxr: 统计量由周期中断更新、前台读取；volatile 保证每次读取当前值。 */
-static volatile uint32_t s_unLastCycleUs = 0;
-static volatile uint32_t s_unMaxCycleUs = 0;
-static volatile uint32_t s_unLastCycleIntervalUs = 0;
-static volatile uint32_t s_unMinCycleIntervalUs = UINT32_MAX;
-static volatile uint32_t s_unMaxCycleIntervalUs = 0;
-static volatile uint32_t s_unCycleOverrunCount = 0;
-static uint32_t s_unPreviousCycleStartUs = 0;
-static bool s_bHasPreviousCycle = false;
+static volatile uint32_t s_unLastCycleUs = 0;                 // [调试观测] 轴层单拍执行耗时（us，DWT）
+static volatile uint32_t s_unMaxCycleUs = 0;                  // [调试观测] 轴层历史最大单拍耗时（us，DWT）
+static volatile uint32_t s_unLastCycleIntervalUs = 0;         // [运行/观测] 相邻两拍入口间隔（us，上层 >2ms 停机）
+static volatile uint32_t s_unMinCycleIntervalUs = UINT32_MAX; // [调试观测] 历史最小拍间隔（us，抖动下界）
+static volatile uint32_t s_unMaxCycleIntervalUs = 0;          // [调试观测] 历史最大拍间隔（us，抖动上界）
+static volatile uint32_t s_unCycleOverrunCount = 0;           // [调试观测] 轴层单拍耗时 >=1ms 的累计次数
+static uint32_t s_unPreviousCycleStartUs = 0;                 // [运行] 上一拍入口时刻（TIM2，us）
+static bool s_bHasPreviousCycle = false;                      // [运行] 首拍标记（首次调用不计间隔）
 
 static void writeAxisOutputPdo(SAxisDriver *pSAxis, int32_t nTargetPosition, uint16_t usControlWord)
 {
@@ -128,19 +128,19 @@ bool axis_initSystem(void)
     initCycleCounter();
 
     memset(s_SAxisDrivers, 0, sizeof(s_SAxisDrivers));
-    s_unLostWkcCount = 0;
-    s_unConsecutiveLostWkc = 0;
-    s_bBusLost = false;
-    s_bLastFeedbackValid = false;
-    s_unLastCycleUs = 0;
-    s_unMaxCycleUs = 0;
+    s_unLostWkcCount = 0;         // 累计 WKC 丢帧次数
+    s_unConsecutiveLostWkc = 0;   // 连续丢帧计数（满 5 拍判掉线）
+    s_bBusLost = false;           // 总线掉线锁存标志
+    s_bLastFeedbackValid = false; // 最近一次 PDO 接收的 WKC 是否达标
+    s_unLastCycleUs = 0;          // [层1-轴层 DWT] 最近一拍 axis_runSyncCycle 执行耗时（us）
+    s_unMaxCycleUs = 0;           // [层1-轴层 DWT] 历史最大 axis_runSyncCycle 执行耗时（us）
     /* zxr: 初始化时重置测量，第一拍只记录起点。 */
-    s_unLastCycleIntervalUs = 0;
-    s_unMinCycleIntervalUs = UINT32_MAX;
-    s_unMaxCycleIntervalUs = 0;
-    s_unCycleOverrunCount = 0;
-    s_unPreviousCycleStartUs = 0;
-    s_bHasPreviousCycle = false;
+    s_unLastCycleIntervalUs = 0;         // [层1-周期抖动 TIM2] 最近两拍入口间隔（us）
+    s_unMinCycleIntervalUs = UINT32_MAX; // [层1-周期抖动 TIM2] 历史最小入口间隔（us）
+    s_unMaxCycleIntervalUs = 0;          // [层1-周期抖动 TIM2] 历史最大入口间隔（us）
+    s_unCycleOverrunCount = 0;           // [层1-轴层 DWT] 单拍执行耗时 >=1ms 次数（仅统计不停机）
+    s_unPreviousCycleStartUs = 0;        // [层1-周期抖动 TIM2] 上一拍入口时刻（us）
+    s_bHasPreviousCycle = false;         // [层1-周期抖动 TIM2] 是否已记录首个周期起点
 
     /* zxr: 上面的 memset 已将限值清零；应用须在初始化成功后下发，漏配置会被 axis_setEnable 拒绝。 */
 
@@ -160,10 +160,11 @@ bool axis_initSystem(void)
         return false;
     }
 
-    bool bAxisBound[AXIS_MAX_NUM] = {false};
+    bool bAxisBound[AXIS_MAX_NUM] = {false}; // 物理轴去重表，防止多台从站绑定同一轴
     for (uint8_t ucSlot = 0; ucSlot < ucExpectedCount; ucSlot++)
     {
         const SSlaveBinding *pSBinding = slaveConfig_getBinding(ucSlot);
+        // 二次校验绑定范围、轴号去重与 PDO 偏移布局，失败则清空轴驱动表
         if (pSBinding == NULL || pSBinding->ucPhysicalAxis >= ucExpectedCount || bAxisBound[pSBinding->ucPhysicalAxis] || pSBinding->usSlaveIndex < 1U || pSBinding->usSlaveIndex > (uint16_t)ec_slavecount
             || !slaveProfile_validateLayout(pSBinding->pSProfile))
         {
@@ -175,6 +176,7 @@ bool axis_initSystem(void)
         const SServoPdoLayout *pSLayout = &pSProfile->SPdoLayout;
         SAxisDriver *pSAxis = &s_SAxisDrivers[pSBinding->ucPhysicalAxis];
 
+        // 缓存 PDO 缓冲区首地址，1ms 周期中断内直接按偏移读写，无需重复查表
         pSAxis->pucPdoOut = (uint8_t *)ec_slave[pSBinding->usSlaveIndex].outputs;
         pSAxis->pucPdoIn = (const uint8_t *)ec_slave[pSBinding->usSlaveIndex].inputs;
         pSAxis->pSProfile = pSProfile;
@@ -187,12 +189,13 @@ bool axis_initSystem(void)
         }
 
         bAxisBound[pSBinding->ucPhysicalAxis] = true;
+        // 读入当前实际位置并同步到各级目标位置，防止使能瞬间跳变飞车
         pSAxis->nActualPosition = slavePdo_readI32(pSAxis->pucPdoIn, pSLayout->usOffsetActualPosition);
         pSAxis->nCommandTargetPosition = pSAxis->nActualPosition;
         pSAxis->nActiveTargetPosition = pSAxis->nActualPosition;
         pSAxis->nLastTargetPosition = pSAxis->nActualPosition;
         pSAxis->nFollowingError = 0;
-        writeAxisOutputPdo(pSAxis, pSAxis->nActualPosition, 0x0000U);
+        writeAxisOutputPdo(pSAxis, pSAxis->nActualPosition, 0x0000U); // 控制字清 0，上电暂不上使能
     }
 
     s_ucActiveAxisCount = ucExpectedCount;
@@ -205,10 +208,9 @@ bool axis_initSystem(void)
  */
 void axis_runSyncCycle(void)
 {
-    uint32_t unStartCycles = getCycleCount();
-    /* zxr: 相邻入口时间作无符号差，跨 TIM2 回绕仍可计时；首次调用不计间隔。 */
-    uint32_t unStartUs = tim_getTimeUs();
-    if (s_bHasPreviousCycle)
+    uint32_t unStartCycles = getCycleCount(); // [层1-轴层耗时起点] DWT 周期计数（400MHz，2.5ns/tick），仅测 axis_runSyncCycle
+    uint32_t unStartUs = tim_getTimeUs(); // [层1-周期抖动] TIM2（1us/tick）测相邻两拍入口间隔，正常约 1000us
+    if (s_bHasPreviousCycle) // 首次调用不计间隔
     {
         uint32_t unIntervalUs = unStartUs - s_unPreviousCycleStartUs;
         s_unLastCycleIntervalUs = unIntervalUs;
@@ -259,7 +261,7 @@ void axis_runSyncCycle(void)
         if (!bFeedbackValid)
             continue; /* zxr: 保持已发送输出，暂不读取无效 PDO。 */
 
-        // 3.1 读入最新输入 PDO 数据
+        // 3.1 读入最新输入 PDO 数据（s_cIoMap -> s_SAxisDrivers）
         pSAxis->nActualPosition = slavePdo_readI32(pSAxis->pucPdoIn, pSLayout->usOffsetActualPosition);
         pSAxis->usStatusWord = slavePdo_readU16(pSAxis->pucPdoIn, pSLayout->usOffsetStatusWord);
         pSAxis->ucCurrentMode = slavePdo_readU8(pSAxis->pucPdoIn, pSLayout->usOffsetCurrentMode);
@@ -435,7 +437,7 @@ void axis_runSyncCycle(void)
             }
         }
 
-        // 3.7 写入输出 PDO 缓冲区
+        // 3.7 写入输出 PDO 缓冲区（s_SAxisDrivers -> s_cIoMap）
         pSAxis->usControlWord = usControlWord;
         writeAxisOutputPdo(pSAxis, pSAxis->nActiveTargetPosition, usControlWord);
     }
@@ -450,7 +452,7 @@ void axis_runSyncCycle(void)
     // 4. 发送过程数据回总线
     ec_send_processdata();
 
-    // 5. 记录执行耗时
+    // 5. [层1-轴层耗时终点] DWT 差值换算为 us（仅含 SOEM 收发 + CiA402 + 单轴保护，超时仅计数不停机）
     uint32_t unEndCycles = getCycleCount();
     uint32_t unCyclesPerUs = SystemCoreClock / 1000000UL;
     if (unCyclesPerUs == 0)

@@ -187,17 +187,17 @@ extern volatile uint8_t g_nc_master_fault_reported;
 extern volatile uint32_t g_nc_cycle_counter;
 
 /* zxr: 监控主站收发加数控插补的整拍总耗时（微秒）。 */
-volatile uint32_t g_nc_total_cycle_us = 0;
-volatile uint32_t g_nc_max_total_cycle_us = 0;
+volatile uint32_t g_nc_total_cycle_us = 0;     // [调试观测] 最近一拍 TIM3 回调内控制逻辑耗时（us，TIM2）
+volatile uint32_t g_nc_max_total_cycle_us = 0; // [调试观测] 历史最大 TIM3 回调内控制逻辑耗时（us，TIM2）
 
 /**
  * @brief  定时器中断回调函数
  */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) // STM32 HAL 库里所有定时器更新中断共用的统一回调入口
 {
     if (htim->Instance == TIM3) /* zxr: TIM2 不再依靠中断累计秒数。 */
     {
-        uint32_t begin = tim_getTimeUs();
+        uint32_t begin = tim_getTimeUs(); // [层3-回调总耗时起点] TIM2（1us/tick），测 TIM3 回调内控制逻辑耗时
 
         // 1. EtherCAT 周期性交换数据与整组安全检查
         mc_runCycle();
@@ -253,11 +253,12 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
             }
         }
 
+        // [层3-回调总耗时终点] 主站收发 PDO + 整组状态机 + 数控插补 + 提交增量（TIM2，仅监控不停机）
         uint32_t elapsed = (uint32_t)(tim_getTimeUs() - begin);
-        g_nc_total_cycle_us = elapsed;
+        g_nc_total_cycle_us = elapsed; // 最近一拍 TIM3 回调内控制逻辑耗时（us）
         if (elapsed > g_nc_max_total_cycle_us)
         {
-            g_nc_max_total_cycle_us = elapsed;
+            g_nc_max_total_cycle_us = elapsed; // 历史最大 TIM3 回调内控制逻辑耗时（us）
         }
     }
 }

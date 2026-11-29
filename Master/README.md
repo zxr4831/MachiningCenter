@@ -2,3 +2,16 @@
 
 SOEM 主站模块同步自独立台架仓库 `stm32-soem-cubeide` 的 `eb1a00334e4a70e99b01a0ee7182d8746f1209d3`。
 整机由 `Core/Src/main.c` 初始化数控与轴保护参数，`Core/Src/tim.c` 在 1 ms 周期调用主站与插补。
+
+## 源码注释约定
+
+- 变量用途标签：
+  - `[调试写入]`：CubeIDE 调试窗口手动改值触发动作（消费后清零）
+  - `[调试观测]`：纯统计或监控量，不参与停机控制
+  - `[运行/观测]`：参与业务保护或状态机，同时方便调试观察
+  - `[运行]`：纯内部状态机或保护逻辑使用
+- 周期耗时分层：
+  - `[层1]`：`axis_interface.c` 内轴层单拍耗时（DWT）与相邻两拍入口间隔（TIM2）
+  - `[层2]`：`machine_control.c` 内 `mc_runCycle()` 整组耗时（含层 1 与整组联锁，TIM2）
+  - `[层3]`：`tim.c` 内 `TIM3` 回调总控制耗时（含层 2 与数控插补，TIM2）
+- 两块轴数据区：`app_soem.c` 的 `s_cIoMap` 是 SOEM 收发 EtherCAT 帧的原始 PDO 映射区；`axis_interface.c` 的 `s_SAxisDrivers[]` 是轴层本地状态与目标缓存，每拍在 `axis_runSyncCycle()` 中通过 `pucPdoIn`/`pucPdoOut` 与 `s_cIoMap` 双向同步。

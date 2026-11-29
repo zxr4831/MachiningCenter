@@ -32,19 +32,19 @@ typedef struct
 } SMachineControlStatus;
 
 /* zxr: 前台改 s_unPendingCommand；s_SMachineStatus 只观察，一致性读取用 mc_getSnapshot。 */
-static volatile uint32_t s_unPendingCommand;
-static volatile SMachineControlStatus s_SMachineStatus;
-static uint8_t s_ucActiveAxisCount;
-static int32_t s_nStepLimit[MACHINE_PHYSICAL_AXIS_COUNT];
-static int8_t s_cDirectionInvert[MACHINE_PHYSICAL_AXIS_COUNT];
-static bool s_bAligned[MACHINE_PHYSICAL_AXIS_COUNT];
-static uint32_t s_unWaitTicks, s_unLastLostWkc;
-static bool s_bStepSubmitted;
-static bool s_bResetIssued;
-static uint32_t s_unCycleCount;
-static bool s_bFeedbackValid;
-static volatile uint32_t s_unSnapshotSequence;
-static SMachineControlSnapshot s_SSnapshot;
+static volatile uint32_t s_unPendingCommand;                 // [运行] 前台下发的待消费命令（使能/去使能/复位）
+static volatile SMachineControlStatus s_SMachineStatus;      // [运行/观测] 整组实时状态（状态机、故障码、位置、耗时）
+static uint8_t s_ucActiveAxisCount;                          // [运行] 当前在线受控轴数
+static int32_t s_nStepLimit[MACHINE_PHYSICAL_AXIS_COUNT];    // [运行] 各轴单步增量限幅缓存（脉冲/ms）
+static int8_t s_cDirectionInvert[MACHINE_PHYSICAL_AXIS_COUNT]; // [运行] 各轴方向系数缓存（+1 或 -1）
+static bool s_bAligned[MACHINE_PHYSICAL_AXIS_COUNT];         // [运行] 各轴上使能前是否已完成目标=实际对齐
+static uint32_t s_unWaitTicks, s_unLastLostWkc;              // [运行] 使能/复位超时拍数；上拍累计丢帧基线
+static bool s_bStepSubmitted;                                // [运行] 本拍是否已提交步进（防同周期重复调用）
+static bool s_bResetIssued;                                  // [运行] 故障复位脉冲是否已下发
+static uint32_t s_unCycleCount;                              // [运行/观测] 主站已执行的 1ms 周期总数
+static bool s_bFeedbackValid;                                // [运行] 本拍底层反馈是否有效
+static volatile uint32_t s_unSnapshotSequence;               // [运行] 快照顺序锁版本号（奇数写中，偶数稳定）
+static SMachineControlSnapshot s_SSnapshot;                  // [观测] 供主循环一致性读取的状态快照副本
 
 static bool isAxisHardwareFault(uint16_t usStatusWord)
 {
@@ -97,22 +97,24 @@ static void stopMachineGroup(MACHINE_ERROR eError, uint8_t ucFaultAxis)
     /* zxr: 主站只撤销轴使能并发布状态，调用方负责停止推进自己的轨迹。 */
     for (uint8_t i = 0; i < AXIS_MAX_NUM; i++)
     {
-        axis_setEnable(i, false);
-        axis_cancelReset(i);
+        axis_setEnable(i, false); // 撤销所有轴的使能请求
+        axis_cancelReset(i);      // 取消正在进行的底层故障复位脉冲
     }
     s_bResetIssued = false;
 
+    // 正在故障复位时收到普通去使能（MC_ERROR_NONE）：退回 FAULT 态，保留原故障码不清除
     if (s_SMachineStatus.eState == MC_STATE_RESETTING && eError == MC_ERROR_NONE)
     {
         s_SMachineStatus.eState = MC_STATE_FAULT;
         return;
     }
 
+    // 仅在非故障态下更新状态与错误码；已在 FAULT 态时不覆盖第一现场的故障原因
     if (s_SMachineStatus.eState != MC_STATE_FAULT)
     {
         s_SMachineStatus.eError = eError;
         s_SMachineStatus.ucFaultAxis = (eError == MC_ERROR_NONE) ? MACHINE_AXIS_NONE : ucFaultAxis;
-        s_SMachineStatus.eState = eError == MC_ERROR_NONE ? MC_STATE_NOT_READY : MC_STATE_FAULT;
+        s_SMachineStatus.eState = (eError == MC_ERROR_NONE) ? MC_STATE_NOT_READY : MC_STATE_FAULT; // 无错进 NOT_READY，有错锁存 FAULT
     }
 }
 
@@ -215,7 +217,7 @@ void mc_init(const SMachineAxisLimits *pSAxisLimits, uint8_t ucAxisCount)
     s_SMachineStatus.ucFaultAxis = MACHINE_AXIS_NONE;
     s_unPendingCommand = MC_CMD_NONE;
     s_unWaitTicks = 0;
-    s_unLastLostWkc = axis_getLostWkcCount();
+    s_unLastLostWkc = axis_getLostWkcCount(); // 记录初始化丢帧基线，避免历史丢帧误判为运行丢帧
     s_bStepSubmitted = false;
     s_bResetIssued = false;
     s_unCycleCount = 0;
@@ -227,6 +229,7 @@ void mc_init(const SMachineAxisLimits *pSAxisLimits, uint8_t ucAxisCount)
     memset(&s_SSnapshot, 0, sizeof(s_SSnapshot));
     s_ucActiveAxisCount = 0;
 
+    // 校验底层在线轴数与传入参数数量一致，不符则锁存不可在线复位的配置故障
     uint8_t ucActiveAxes = axis_getActiveCount();
     if (ucActiveAxes == 0 || ucActiveAxes > AXIS_MAX_NUM || ucActiveAxes > MACHINE_PHYSICAL_AXIS_COUNT || pSAxisLimits == NULL || ucAxisCount != ucActiveAxes)
     {
@@ -235,6 +238,7 @@ void mc_init(const SMachineAxisLimits *pSAxisLimits, uint8_t ucAxisCount)
         return;
     }
 
+    // 逐轴校验方向系数(±1)与保护限值(>0)，本层留存并同步下发给底层轴接口
     for (uint8_t ucAxis = 0; ucAxis < ucActiveAxes; ucAxis++)
     {
         const SMachineAxisLimits *pSLimits = &pSAxisLimits[ucAxis];
@@ -247,11 +251,11 @@ void mc_init(const SMachineAxisLimits *pSAxisLimits, uint8_t ucAxisCount)
 
         s_nStepLimit[ucAxis] = pSLimits->nMaxStepLimit;
         s_cDirectionInvert[ucAxis] = pSLimits->cDirectionInvert;
-        axis_setSafetyLimits(ucAxis, pSLimits->nMaxStepLimit, pSLimits->nMaxFollowingErrorLimit);
+        axis_setSafetyLimits(ucAxis, pSLimits->nMaxStepLimit, pSLimits->nMaxFollowingErrorLimit); // 底层 axis_setEnable 依赖此限值才放行上使能
     }
 
     s_ucActiveAxisCount = ucActiveAxes;
-    stopMachineGroup(MC_ERROR_NONE, MACHINE_AXIS_NONE);
+    stopMachineGroup(MC_ERROR_NONE, MACHINE_AXIS_NONE); // 撤销底层残留使能/复位请求，进入无故障的 NOT_READY 态
     publishSnapshot();
 }
 
@@ -368,11 +372,12 @@ static void runCycleStep(void)
 /* zxr: 这里只测主站服务和使能管理；接入后总体周期的耗时预算由调用方另行测量。 */
 void mc_runCycle(void)
 {
-    uint32_t unStartUs = tim_getTimeUs();
+    uint32_t unStartUs = tim_getTimeUs(); // [层2-主站整组耗时起点] TIM2（1us/tick），测 axis_runSyncCycle + 整组状态机
     runCycleStep();
-    s_SMachineStatus.unCycleUs = (uint32_t)(tim_getTimeUs() - unStartUs);
+    s_SMachineStatus.unCycleUs = (uint32_t)(tim_getTimeUs() - unStartUs); // [层2-主站整组耗时终点] 含底层收发与整组联锁
     if (s_SMachineStatus.unCycleUs > s_SMachineStatus.unMaxCycleUs)
         s_SMachineStatus.unMaxCycleUs = s_SMachineStatus.unCycleUs;
+    // 非 NOT_READY 状态下主站周期达 1ms 主动触发停机（区别于轴层/中断层的纯统计）
     if (s_SMachineStatus.eState != MC_STATE_NOT_READY && s_SMachineStatus.unCycleUs >= AXIS_CYCLE_PERIOD_US)
         stopMachineGroup(MC_ERROR_CYCLE, MACHINE_AXIS_NONE);
     publishSnapshot();

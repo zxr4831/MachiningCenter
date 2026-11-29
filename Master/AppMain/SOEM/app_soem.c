@@ -159,44 +159,48 @@ static bool validateBindingTable(void)
     }
 
     uint8_t ucCount = slaveConfig_getCount();
-    bool bSeenSlave[SLAVE_NUM] = {false};
-    bool bSeenAxis[SLAVE_NUM] = {false};
+    bool bSeenSlave[SLAVE_NUM] = {false}; // 从站去重表（ec_slave[0] 的0对应所有从站，故 SOEM 从站号从 1 开始，减 1 对应下标）
+    bool bSeenAxis[SLAVE_NUM] = {false};  // 物理轴去重表（物理轴号从 0 开始，直接作下标）
 
     for (uint8_t i = 0; i < ucCount; i++)
     {
         const SSlaveBinding *pSBinding = &SLAVE_BINDINGS[i];
         const SServoProfile *pSProfile = pSBinding->pSProfile;
+        // 校验从站号在 1..ucCount 内且未重复
         if (pSBinding->usSlaveIndex < 1U || pSBinding->usSlaveIndex > ucCount || bSeenSlave[pSBinding->usSlaveIndex - 1U])
         {
             s_SVerifyReports[i].eError = SLAVE_VERIFY_ERR_BINDING;
             return false;
         }
+        // 校验物理轴号在 0..ucCount-1 内且未重复
         if (pSBinding->ucPhysicalAxis >= ucCount || bSeenAxis[pSBinding->ucPhysicalAxis])
         {
             s_SVerifyReports[i].eError = SLAVE_VERIFY_ERR_BINDING;
             return false;
         }
+        // 校验设备 Profile 及 RX/TX PDO 偏移布局有效
         if (pSProfile == NULL || pSProfile->pSRxMap == NULL || pSProfile->pSTxMap == NULL || pSProfile->ucRxMapCount == 0U || pSProfile->ucTxMapCount == 0U || !slaveProfile_validateLayout(pSProfile))
         {
             s_SVerifyReports[i].eError = SLAVE_VERIFY_ERR_BINDING;
             return false;
         }
-        bSeenSlave[pSBinding->usSlaveIndex - 1U] = true;
-        bSeenAxis[pSBinding->ucPhysicalAxis] = true;
+        // 登记已占用，保证从站号与物理轴号一一对应
+        bSeenSlave[pSBinding->usSlaveIndex - 1U] = true; // SOEM 从站号从 1 开始，减 1 对齐数组下标
+        bSeenAxis[pSBinding->ucPhysicalAxis] = true;     // 物理轴号从 0 开始，直接作数组下标
 
-        s_SVerifyReports[i].usSlaveIndex = pSBinding->usSlaveIndex;
-        s_SVerifyReports[i].ucPhysicalAxis = pSBinding->ucPhysicalAxis;
-        s_SVerifyReports[i].unExpectedVendorId = pSProfile->unVendorId;
-        s_SVerifyReports[i].unExpectedProductCode = pSProfile->unProductCode;
-        s_SVerifyReports[i].unExpectedRevision = pSProfile->unRevision;
-        s_SVerifyReports[i].usExpectedRxBytes = pSProfile->SPdoLayout.usRxBytes;
-        s_SVerifyReports[i].usExpectedTxBytes = pSProfile->SPdoLayout.usTxBytes;
-        s_SVerifyReports[i].ucExpectedControlMode = pSProfile->ucControlMode;
-        s_SVerifyReports[i].unExpectedDcCycleNs = pSProfile->unDcCycleNs;
-        s_SVerifyReports[i].unExpectedEncoderIncrements = pSProfile->unExpectedEncoderIncrements;
-        s_SVerifyReports[i].unExpectedEncoderRevolutions = pSProfile->unExpectedEncoderRevolutions;
-        s_SVerifyReports[i].unExpectedGearNumerator = pSProfile->unExpectedGearNumerator;
-        s_SVerifyReports[i].unExpectedGearDenominator = pSProfile->unExpectedGearDenominator;
+        s_SVerifyReports[i].usSlaveIndex = pSBinding->usSlaveIndex;                                 // 绑定从站号（1 开始）
+        s_SVerifyReports[i].ucPhysicalAxis = pSBinding->ucPhysicalAxis;                             // 绑定物理轴号（0 开始）
+        s_SVerifyReports[i].unExpectedVendorId = pSProfile->unVendorId;                             // 预期厂商 ID（0=不拦截）
+        s_SVerifyReports[i].unExpectedProductCode = pSProfile->unProductCode;                       // 预期产品码（0=不拦截）
+        s_SVerifyReports[i].unExpectedRevision = pSProfile->unRevision;                             // 预期版本号（0=不拦截）
+        s_SVerifyReports[i].usExpectedRxBytes = pSProfile->SPdoLayout.usRxBytes;                    // 预期 RXPDO 字节数
+        s_SVerifyReports[i].usExpectedTxBytes = pSProfile->SPdoLayout.usTxBytes;                    // 预期 TXPDO 字节数
+        s_SVerifyReports[i].ucExpectedControlMode = pSProfile->ucControlMode;                       // 预期 CiA402 控制模式（0x6060）
+        s_SVerifyReports[i].unExpectedDcCycleNs = pSProfile->unDcCycleNs;                           // 预期 DC SYNC0 周期（ns）
+        s_SVerifyReports[i].unExpectedEncoderIncrements = pSProfile->unExpectedEncoderIncrements;   // 预期编码器增量分子（0x608F:01）
+        s_SVerifyReports[i].unExpectedEncoderRevolutions = pSProfile->unExpectedEncoderRevolutions; // 预期编码器圈数分母（0x608F:02）
+        s_SVerifyReports[i].unExpectedGearNumerator = pSProfile->unExpectedGearNumerator;           // 预期电子齿轮比分子（0x6091:01）
+        s_SVerifyReports[i].unExpectedGearDenominator = pSProfile->unExpectedGearDenominator;       // 预期电子齿轮比分母（0x6091:02）
     }
 
     return true;
@@ -247,7 +251,7 @@ int master_initSlaves(void)
     uint8_t ucExpectedCount = slaveConfig_getCount();
 
     // [INIT -> PRE_OP] 扫描并初始化从站：先切入 INIT，再请求进入 PRE_OP，写入 ec_slavecount
-    if (ec_config_init(TRUE) <= 0)
+    if (ec_config_init(TRUE) <= 0) // 同时读取从站 EEPROM，填充 eep_man / eep_id / eep_rev 等身份信息
     {
         printf("No slaves found!\r\n");
         s_SVerifyReports[0].eError = SLAVE_VERIFY_ERR_COUNT;
@@ -268,7 +272,7 @@ int master_initSlaves(void)
     }
 
     // 读取每个从站的状态并按绑定表逐台核对身份
-    ec_readstate();
+    ec_readstate(); // 拉取总线上各从站最新 AL 状态与错误码到 ec_slave[]
     for (uint16_t usSlaveIndex = 1; usSlaveIndex <= (uint16_t)ec_slavecount; usSlaveIndex++)
     {
         int nSlot = findSlotBySlaveIndex(usSlaveIndex);
@@ -304,12 +308,12 @@ int master_initSlaves(void)
         }
 
         printf("Slave %u (axis=%u, %s) Identity: eep_man=0x%08lX eep_id=0x%08lX eep_rev=0x%08lX\r\n",
-               (unsigned int)usSlaveIndex,
-               (unsigned int)pSBinding->ucPhysicalAxis,
-               pSProfile->pcName,
-               (unsigned long)ec_slave[usSlaveIndex].eep_man,
-               (unsigned long)ec_slave[usSlaveIndex].eep_id,
-               (unsigned long)ec_slave[usSlaveIndex].eep_rev);
+               (unsigned int)usSlaveIndex,                     // 从站号
+               (unsigned int)pSBinding->ucPhysicalAxis,        // 物理轴号
+               pSProfile->pcName,                              // 设备 Profile 名
+               (unsigned long)ec_slave[usSlaveIndex].eep_man,  // 实测厂商 ID
+               (unsigned long)ec_slave[usSlaveIndex].eep_id,   // 实测产品码
+               (unsigned long)ec_slave[usSlaveIndex].eep_rev); // 实测版本号
 
         // 注册 PRE_OP -> SAFE_OP 的 SDO 配置回调（由 ec_config_map 触发）
         ec_slave[usSlaveIndex].PO2SOconfig = &configureServoSdo;
@@ -347,6 +351,7 @@ int master_initSlaves(void)
         {
             return 0;
         }
+        // s_SSdoStatus 在上方 ec_config_map() 触发 configureServoSdo() 回调时赋值；双检未执行或失败的从站
         if (!s_SSdoStatus[nSlot].ucSdoCalled || s_SSdoStatus[nSlot].ucSdoFailed)
         {
             if (s_SVerifyReports[nSlot].eError == SLAVE_VERIFY_OK)
@@ -455,7 +460,7 @@ int master_initSlaves(void)
     int nAllOp = 0;
     uint32_t unOpStartMs;
 
-    // [SAFE_OP -> OP] 先发一拍有效 PDO，再通过 ec_writestate(0) 广播请求所有从站进入 OP
+    // [SAFE_OP -> OP] 先收发一拍 PDO（喂饱 SM 通道并读回首拍反馈；此时控制字为 0 且在 SAFE_OP，不会驱动电机），再广播进 OP
     ec_slave[0].state = EC_STATE_OPERATIONAL; // 0 表示广播所有从站
     ec_send_processdata();
     ec_receive_processdata(EC_TIMEOUTRET);
@@ -527,19 +532,20 @@ int master_initSlaves(void)
                 return 0;
             }
 
-            int32_t nActualPosition = slavePdo_readI32(pucInputPdo, pSLayout->usOffsetActualPosition);
-            slavePdo_writeI32(pucOutputPdo, pSLayout->usOffsetTargetPosition, nActualPosition);
-            slavePdo_writeU16(pucOutputPdo, pSLayout->usOffsetControlWord, 0x0000U);
-            slavePdo_writeU8(pucOutputPdo, pSLayout->usOffsetControlMode, pSProfile->ucControlMode);
+            int32_t nActualPosition = slavePdo_readI32(pucInputPdo, pSLayout->usOffsetActualPosition); // 读实测位置 0x6064
+            slavePdo_writeI32(pucOutputPdo, pSLayout->usOffsetTargetPosition, nActualPosition);        // 目标位置 0x607A 对齐实际位置（防飞车）
+            slavePdo_writeU16(pucOutputPdo, pSLayout->usOffsetControlWord, 0x0000U);                   // 控制字 0x6040 清 0（暂不上使能）
+            slavePdo_writeU8(pucOutputPdo, pSLayout->usOffsetControlMode, pSProfile->ucControlMode);   // 写入期望控制模式 0x6060（CSP=0x08）
 
-            pSReport->ucActualControlMode = slavePdo_readU8(pucInputPdo, pSLayout->usOffsetCurrentMode);
-            pSReport->ucVerified = 1U;
+            pSReport->ucActualControlMode = slavePdo_readU8(pucInputPdo, pSLayout->usOffsetCurrentMode); // 回读当前模式 0x6061
+            pSReport->ucVerified = 1U;                                                                   // 标记该从站上电核验全部通过
             pSReport->eError = SLAVE_VERIFY_OK;
         }
 
         return 1;
     }
 
+    // 兜底分支：正常或常见 OP 失败已在上方返回；仅当汇总槽 ec_slave[0].state 未同步为 OP 时落入此处
     printf("Not all slaves reached operational state.\n");
     ec_readstate();
     for (uint16_t i = 1; i <= (uint16_t)ec_slavecount; i++)
@@ -551,6 +557,7 @@ int master_initSlaves(void)
             {
                 s_SVerifyReports[nSlot].eError = SLAVE_VERIFY_ERR_OP;
             }
+            // state：当前 ESM 状态（0x04=SAFE_OP/0x08=OP，带 0x10 表示拒绝切换）；ALstatuscode：从站拒绝的具体原因码（如 0x001B 看门狗）
             printf("Slave %d State=0x%04x StatusCode=0x%04x\n", i, ec_slave[i].state, ec_slave[i].ALstatuscode);
         }
     }
