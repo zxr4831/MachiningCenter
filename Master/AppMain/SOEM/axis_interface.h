@@ -74,6 +74,9 @@ extern "C"
 
     bool axis_isGroupReady(void);
     uint16_t axis_getStatusWord(uint8_t ucAxisId);
+    /* zxr: M1 只读监视——报警码（0x603F）与数字输入（0x60FD，原点／正负限位）。 */
+    uint16_t axis_getErrorCode(uint8_t ucAxisId);
+    uint32_t axis_getDigitalInputs(uint8_t ucAxisId);
     int32_t axis_getFollowingError(uint8_t ucAxisId);
     bool axis_isFault(uint8_t ucAxisId);
     bool axis_isResetting(uint8_t ucAxisId);

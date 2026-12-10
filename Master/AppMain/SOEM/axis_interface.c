@@ -46,6 +46,9 @@ typedef struct
     uint16_t usControlWord; // 当前控制字
     uint8_t ucCurrentMode;  // 当前控制模式
 
+    uint16_t usErrorCode;     // 0x603F 报警码（M1 只读监视）
+    uint32_t unDigitalInputs; // 0x60FD 数字输入：原点／正负限位（M1 只读监视）
+
     bool bEnableCommand;        // 外部使能请求标志
     bool bResetCommand;         // 外部故障复位请求标志
     uint16_t usResetPulseCount; // 复位脉冲维持计时器
@@ -265,6 +268,8 @@ void axis_runSyncCycle(void)
         pSAxis->nActualPosition = slavePdo_readI32(pSAxis->pucPdoIn, pSLayout->usOffsetActualPosition);
         pSAxis->usStatusWord = slavePdo_readU16(pSAxis->pucPdoIn, pSLayout->usOffsetStatusWord);
         pSAxis->ucCurrentMode = slavePdo_readU8(pSAxis->pucPdoIn, pSLayout->usOffsetCurrentMode);
+        pSAxis->usErrorCode = slavePdo_readU16(pSAxis->pucPdoIn, pSLayout->usOffsetErrorCode);
+        pSAxis->unDigitalInputs = slavePdo_readU32(pSAxis->pucPdoIn, pSLayout->usOffsetDigitalInputs);
 
         uint16_t usStatus = pSAxis->usStatusWord;
         uint16_t usControlWord = 0x0000;
@@ -573,6 +578,24 @@ uint16_t axis_getStatusWord(uint8_t ucAxisId)
     if (ucAxisId < s_ucActiveAxisCount)
     {
         return s_SAxisDrivers[ucAxisId].usStatusWord;
+    }
+    return 0;
+}
+
+uint16_t axis_getErrorCode(uint8_t ucAxisId)
+{
+    if (ucAxisId < s_ucActiveAxisCount)
+    {
+        return s_SAxisDrivers[ucAxisId].usErrorCode;
+    }
+    return 0;
+}
+
+uint32_t axis_getDigitalInputs(uint8_t ucAxisId)
+{
+    if (ucAxisId < s_ucActiveAxisCount)
+    {
+        return s_SAxisDrivers[ucAxisId].unDigitalInputs;
     }
     return 0;
 }

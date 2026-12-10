@@ -37,6 +37,8 @@
 #define ACTUAL_TORQUE 0x60770010U   /* 实际扭矩 (I16) */
 #define STATUS_WORD 0x60410010U     /* 状态字   (U16) */
 #define CURRENT_MODE 0x60610008U    /* 当前模式 (U8)  */
+#define ERROR_CODE 0x603F0010U      /* 报警码   (U16) */
+#define DIGITAL_INPUTS 0x60FD0020U  /* 数字输入：原点／正负限位 (U32) */
 
 /* ==================== 第 1 层：设备描述 Profile ==================== */
 typedef struct
@@ -54,6 +56,8 @@ typedef struct
     uint16_t usOffsetActualPosition; /* 0x6064 字节偏移 (I32) */
     uint16_t usOffsetStatusWord;     /* 0x6041 字节偏移 (U16) */
     uint16_t usOffsetCurrentMode;    /* 0x6061 字节偏移 (U8)  */
+    uint16_t usOffsetErrorCode;      /* 0x603F 字节偏移 (U16) */
+    uint16_t usOffsetDigitalInputs;  /* 0x60FD 字节偏移 (U32) */
 } SServoPdoLayout;
 
 typedef struct
@@ -184,6 +188,19 @@ static inline bool slaveProfile_validateLayout(const SServoProfile *pSProfile)
         return false;
     }
 
+    /* 0x603F 报警码与 0x60FD 数字输入：先查越界，再与前三个 TX 字段两两查重叠。 */
+    if ((uint32_t)pSLayout->usOffsetErrorCode + 2U > pSLayout->usTxBytes || (uint32_t)pSLayout->usOffsetDigitalInputs + 4U > pSLayout->usTxBytes)
+    {
+        return false;
+    }
+    if (doSlaveRangesOverlap(pSLayout->usOffsetErrorCode, 2U, pSLayout->usOffsetActualPosition, 4U) || doSlaveRangesOverlap(pSLayout->usOffsetErrorCode, 2U, pSLayout->usOffsetStatusWord, 2U)
+        || doSlaveRangesOverlap(pSLayout->usOffsetErrorCode, 2U, pSLayout->usOffsetCurrentMode, 1U) || doSlaveRangesOverlap(pSLayout->usOffsetErrorCode, 2U, pSLayout->usOffsetDigitalInputs, 4U)
+        || doSlaveRangesOverlap(pSLayout->usOffsetDigitalInputs, 4U, pSLayout->usOffsetActualPosition, 4U) || doSlaveRangesOverlap(pSLayout->usOffsetDigitalInputs, 4U, pSLayout->usOffsetStatusWord, 2U)
+        || doSlaveRangesOverlap(pSLayout->usOffsetDigitalInputs, 4U, pSLayout->usOffsetCurrentMode, 1U))
+    {
+        return false;
+    }
+
     return true;
 }
 
@@ -203,6 +220,13 @@ static inline uint16_t slavePdo_readU16(const uint8_t *pucBase, uint16_t usOffse
     uint16_t usValue = 0;
     memcpy(&usValue, pucBase + usOffset, sizeof(usValue));
     return usValue;
+}
+
+static inline uint32_t slavePdo_readU32(const uint8_t *pucBase, uint16_t usOffset)
+{
+    uint32_t unValue = 0;
+    memcpy(&unValue, pucBase + usOffset, sizeof(unValue));
+    return unValue;
 }
 
 static inline uint8_t slavePdo_readU8(const uint8_t *pucBase, uint16_t usOffset) { return pucBase[usOffset]; }

@@ -40,6 +40,8 @@ static const SPdoMappingEntry TX_PDO_DRIVE_A[] = {
     {ACTUAL_POSITION},
     {STATUS_WORD},
     {CURRENT_MODE},
+    {ERROR_CODE},     /* zxr: M1 只读监视报警码，供映射到数控报警用。 */
+    {DIGITAL_INPUTS}, /* zxr: M1 只读监视原点／正负限位，回零框架前先核对接线状态。 */
 };
 
 static const SServoProfile PROFILE_DRIVE_A = {
@@ -56,13 +58,15 @@ static const SServoProfile PROFILE_DRIVE_A = {
     .SPdoLayout =
         {
             .usRxBytes = 7U,
-            .usTxBytes = 7U,
+            .usTxBytes = 13U,
             .usOffsetTargetPosition = 0U,
             .usOffsetControlWord = 4U,
             .usOffsetControlMode = 6U,
             .usOffsetActualPosition = 0U,
             .usOffsetStatusWord = 4U,
             .usOffsetCurrentMode = 6U,
+            .usOffsetErrorCode = 7U,     /* 0x603F 紧跟 0x6061 之后 (7..8) */
+            .usOffsetDigitalInputs = 9U, /* 0x60FD 位于末尾 (9..12) */
         },
     .ucControlMode = CSP_CONTROL_MODE,                    /* CiA402 模式 (0x6060): 0x08=CSP 周期同步位置 */
     .unDcCycleNs = 1000000U,                              /* DC SYNC0 周期 1ms，与 TIM3 对齐 */
