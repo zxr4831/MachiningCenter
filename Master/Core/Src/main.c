@@ -77,6 +77,9 @@
 /* 满足 CTrajPlanning.c / toolAxis.c 中 extern FILE* pWriteFid 的链接符号；板端不写桌面文件。 */
 FILE* pWriteFid = NULL;
 extern uint32 timeji;
+/* zxr: tim.c 中 TIM3 回调总耗时统计，S 命令状态快照读取。 */
+extern volatile uint32_t g_nc_total_cycle_us;
+extern volatile uint32_t g_nc_max_total_cycle_us;
 
 /* zxr: CubeIDE 现场表达式调试控制：g_nc_enable_cmd(1=使能,2=去使能)、g_nc_start_cmd(1=启动0001,2=启动0002)、
  * g_nc_reset_cmd(1=复位)，消费后清零。 */
@@ -178,12 +181,42 @@ static void ncInitKernel(void)
 }
 
 /* zxr: 串口命令通道（USART1/COM @115200）。单字符命令，以回车或换行结束：
- * E=整组使能，D=去使能，R=故障复位，1=启动内置 0001，2=启动内置 0002。
- * 命令只置位已有的 g_nc_* 请求变量，实际执行仍在原主循环与 TIM3 周期内完成。
+ * E=整组使能，D=去使能，R=故障复位，1=启动内置 0001，2=启动内置 0002，S=打印一次状态快照。
+ * E/D/R/1/2 只置位已有的 g_nc_* 请求变量，实际执行仍在原主循环与 TIM3 周期内完成；S 只读不改变任何状态。
  * 台架联调专用：SWD 暂停会打断从站 DC 同步，下命令必须走这里。 */
 extern volatile uint8_t g_ucUartCmdReady;
 extern char g_sUartCmdLine[32];
 extern uint8_t g_ucUartCmdLen;
+
+/* zxr: 打印一次整机状态快照，用来替代需要暂停内核的调试器观察。全部为只读量：
+ * 整组状态、当前行号、插补拍数、各轴位置/状态字/报警码/数字输入/跟随误差、丢帧与周期耗时。 */
+static void ncPrintStatus(void)
+{
+    uint8_t ucAxisCount = axis_getActiveCount();
+    uint8_t i;
+
+    printf("[STAT] state=%u run=%u line=%lu cyc=%lu flt=%u\r\n",
+           (unsigned int)mc_getState(),
+           (unsigned int)g_nc_running,
+           (unsigned long)g_SChannel[0].SPreProcess.unGCodeLineNum,
+           (unsigned long)g_nc_cycle_counter,
+           (unsigned int)g_nc_master_fault_reported);
+    for (i = 0; i < ucAxisCount; i++)
+    {
+        printf("[AXIS%d] pos=%ld sw=0x%04X err=%u din=0x%08lX ferr=%ld\r\n",
+               (int)i,
+               (long)axis_getActualPos(i),
+               (unsigned int)axis_getStatusWord(i),
+               (unsigned int)axis_getErrorCode(i),
+               (unsigned long)axis_getDigitalInputs(i),
+               (long)axis_getFollowingError(i));
+    }
+    printf("[BUS] wkc_lost=%lu buserr=%u t=%luus max=%luus\r\n",
+           (unsigned long)axis_getLostWkcCount(),
+           (unsigned int)axis_isBusError(),
+           (unsigned long)g_nc_total_cycle_us,
+           (unsigned long)g_nc_max_total_cycle_us);
+}
 
 static void ncHandleSerialCommand(void)
 {
@@ -221,6 +254,10 @@ static void ncHandleSerialCommand(void)
     case '2':
         g_nc_start_cmd = 2U;
         printf("[CMD] start 0002\r\n");
+        break;
+    case 'S':
+    case 's':
+        ncPrintStatus();
         break;
     default:
         printf("[CMD] unknown '%c'\r\n", c);
