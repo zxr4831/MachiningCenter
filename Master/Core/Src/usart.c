@@ -27,6 +27,13 @@
 
 // 串口接收缓冲区
 uint8_t g_ucRxData[FRAME_TOTAL_LEN] = {0};
+
+/* zxr: 串口命令通道状态。接收改为单字节进行，主循环按行消费；原有 9 字节帧缓冲保留不动。 */
+static uint8_t s_ucUartRxByte;         // [运行] 单字节接收暂存
+volatile uint8_t g_ucUartCmdReady = 0; // [运行] 1=有一行命令待主循环消费
+char g_sUartCmdLine[32];               // [运行] 已接收的命令行（不含回车换行）
+uint8_t g_ucUartCmdLen = 0;            // [运行] 当前命令行长度
+volatile uint32_t g_unUartRxCount = 0; // [观测] 累计收到的字节数（确认接收链路是否工作）
 /* USER CODE END 0 */
 
 UART_HandleTypeDef huart1;
@@ -71,7 +78,7 @@ void MX_USART1_UART_Init(void)
         Error_Handler();
     }
     /* USER CODE BEGIN USART1_Init 2 */
-    HAL_UART_Receive_IT(&huart1, g_ucRxData, FRAME_TOTAL_LEN);
+    HAL_UART_Receive_IT(&huart1, &s_ucUartRxByte, 1U); // 单字节中断接收，供命令行逐字符组帧
     /* USER CODE END USART1_Init 2 */
 }
 
@@ -145,20 +152,32 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef *uartHandle)
 }
 
 /* USER CODE BEGIN 1 */
-// void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-//{
-//    if (huart->Instance == USART1)
-//    {
-//        // 打印收到的数据
-//        // HAL_UART_Transmit(&huart1, g_ucRxData, FRAME_TOTAL_LEN, HAL_MAX_DELAY);
+/* zxr: 单字节接收回调。遇回车/换行把当前行标记为待处理，主循环消费后清标志；
+ * 只做搬运，不在中断里执行命令，避免影响 1ms 主站周期。 */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART1)
+    {
+        uint8_t ucByte = s_ucUartRxByte;
 
-//       // 写入环形缓冲区
-//       writeRingBuffer(&g_usartRingBuffer, g_ucRxData, FRAME_TOTAL_LEN);
+        g_unUartRxCount++;
 
-//       // 重新开启接收
-//       HAL_UART_Receive_IT(&huart1, g_ucRxData, FRAME_TOTAL_LEN);
-//   }
-//}
+        if (ucByte == '\r' || ucByte == '\n')
+        {
+            if (g_ucUartCmdLen > 0U && g_ucUartCmdReady == 0U)
+            {
+                g_sUartCmdLine[g_ucUartCmdLen] = '\0';
+                g_ucUartCmdReady = 1U;
+            }
+        }
+        else if (g_ucUartCmdLen < (uint8_t)(sizeof(g_sUartCmdLine) - 1U))
+        {
+            g_sUartCmdLine[g_ucUartCmdLen++] = (char)ucByte;
+        }
+
+        HAL_UART_Receive_IT(&huart1, &s_ucUartRxByte, 1U);
+    }
+}
 
 /******************************************************************************************/
 /* 加入以下代码, 支持printf函数, 而不需要选择use MicroLIB */

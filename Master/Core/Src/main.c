@@ -78,9 +78,10 @@
 FILE* pWriteFid = NULL;
 extern uint32 timeji;
 
-/* zxr: CubeIDE 现场表达式调试控制：g_nc_enable_cmd(1=使能,2=去使能)、g_nc_start_cmd(1=启动)、g_nc_reset_cmd(1=复位)，消费后清零。 */
+/* zxr: CubeIDE 现场表达式调试控制：g_nc_enable_cmd(1=使能,2=去使能)、g_nc_start_cmd(1=启动0001,2=启动0002)、
+ * g_nc_reset_cmd(1=复位)，消费后清零。 */
 volatile uint32_t g_nc_enable_cmd = 0;           // [调试写入] 1=整组使能，2=整组去使能（消费后清零）
-volatile uint32_t g_nc_start_cmd = 0;            // [调试写入] 1=启动内置 G 代码运行（消费后清零）
+volatile uint32_t g_nc_start_cmd = 0;            // [调试写入] 1=内置 0001（XY 方框），2=内置 0002（低速 Z／XYZ）
 volatile uint32_t g_nc_reset_cmd = 0;            // [调试写入] 1=触发故障复位（消费后清零）
 volatile uint8_t g_nc_running = 0;               // [运行/观测] 数控插补运行中标志（1=运行，0=停止）
 volatile uint8_t g_nc_master_fault_reported = 0; // [运行/观测] TIM3 中断检测到主站失能/故障的锁存标志
@@ -102,14 +103,33 @@ static const char* const s_xy_box_program[] = {
     "G21 G17 G90 G94\n", "G54\n", "G01 X5 Y0 F60\n", "G01 X5 Y5 F60\n", "G01 X0 Y5 F60\n", "G01 X0 Y0 F60\n", "M30\n",
 };
 
+/* 内置低速 Z 与 XYZ 联动测试程序 "0002"：先单轴 Z 下行／回退，再走两段三轴联动斜线，末段回起点。
+ * F60 即 1 单位/ms，低于主站保护限值；台架未建立机床参考点，Z 只走 2 mm，装刀后不可直接使用。 */
+static const char* const s_xyz_test_program[] = {
+    "G21 G17 G90 G94\n", "G54\n", "G01 Z-2 F60\n", "G01 Z0 F60\n", "G01 X5 Y0 Z-2 F60\n",
+    "G01 X5 Y5 F60\n", "G01 X0 Y5 Z-2 F60\n", "G01 X0 Y0 Z0 F60\n", "M30\n",
+};
+
 int ncEmbeddedGetProgramLine(const char* pName, uint32 unTargetLineNum, char* pOutBuf, uint32 unBufSize)
 {
-    uint32 line_count = (uint32)(sizeof(s_xy_box_program) / sizeof(s_xy_box_program[0]));
+    const char* const* pProgram = NULL;
+    uint32 line_count = 0U;
+
     if (pName == NULL || pOutBuf == NULL || unBufSize == 0U)
     {
         return -1;
     }
-    if (strcmp(pName, "0001") != 0 && strcmp(pName, "O0001") != 0)
+    if (strcmp(pName, "0001") == 0 || strcmp(pName, "O0001") == 0)
+    {
+        pProgram = s_xy_box_program;
+        line_count = (uint32)(sizeof(s_xy_box_program) / sizeof(s_xy_box_program[0]));
+    }
+    else if (strcmp(pName, "0002") == 0 || strcmp(pName, "O0002") == 0)
+    {
+        pProgram = s_xyz_test_program;
+        line_count = (uint32)(sizeof(s_xyz_test_program) / sizeof(s_xyz_test_program[0]));
+    }
+    else
     {
         return -1;
     }
@@ -118,7 +138,7 @@ int ncEmbeddedGetProgramLine(const char* pName, uint32 unTargetLineNum, char* pO
         return 0;
     }
 
-    strncpy(pOutBuf, s_xy_box_program[unTargetLineNum], (size_t)(unBufSize - 1U));
+    strncpy(pOutBuf, pProgram[unTargetLineNum], (size_t)(unBufSize - 1U));
     pOutBuf[unBufSize - 1U] = '\0';
     return 1;
 }
@@ -155,6 +175,57 @@ static void ncInitKernel(void)
 
     g_RunMode = AUTOMATIC_MODE;
     memset(g_sBusAxisDeltaPulse, 0, sizeof(g_sBusAxisDeltaPulse));
+}
+
+/* zxr: 串口命令通道（USART1/COM @115200）。单字符命令，以回车或换行结束：
+ * E=整组使能，D=去使能，R=故障复位，1=启动内置 0001，2=启动内置 0002。
+ * 命令只置位已有的 g_nc_* 请求变量，实际执行仍在原主循环与 TIM3 周期内完成。
+ * 台架联调专用：SWD 暂停会打断从站 DC 同步，下命令必须走这里。 */
+extern volatile uint8_t g_ucUartCmdReady;
+extern char g_sUartCmdLine[32];
+extern uint8_t g_ucUartCmdLen;
+
+static void ncHandleSerialCommand(void)
+{
+    char c;
+
+    if (g_ucUartCmdReady == 0U)
+    {
+        return;
+    }
+    c = g_sUartCmdLine[0];
+    g_ucUartCmdLen = 0U;
+    g_ucUartCmdReady = 0U;
+
+    switch (c)
+    {
+    case 'E':
+    case 'e':
+        g_nc_enable_cmd = 1U;
+        printf("[CMD] enable\r\n");
+        break;
+    case 'D':
+    case 'd':
+        g_nc_enable_cmd = 2U;
+        printf("[CMD] disable\r\n");
+        break;
+    case 'R':
+    case 'r':
+        g_nc_reset_cmd = 1U;
+        printf("[CMD] reset\r\n");
+        break;
+    case '1':
+        g_nc_start_cmd = 1U;
+        printf("[CMD] start 0001\r\n");
+        break;
+    case '2':
+        g_nc_start_cmd = 2U;
+        printf("[CMD] start 0002\r\n");
+        break;
+    default:
+        printf("[CMD] unknown '%c'\r\n", c);
+        break;
+    }
 }
 
 static void ncResetKernel(void)
@@ -275,6 +346,8 @@ int main(void)
     /* USER CODE BEGIN WHILE */
     while (1)
     {
+        ncHandleSerialCommand();
+
         if (g_nc_enable_cmd != 0U)
         {
             uint32_t cmd = g_nc_enable_cmd;
@@ -333,11 +406,12 @@ int main(void)
 
         if (g_nc_start_cmd != 0U)
         {
+            uint32_t start_cmd = g_nc_start_cmd;
             g_nc_start_cmd = 0U;
             if (mc_getState() == MC_STATE_READY && g_nc_running == 0U && isErrorHasBeenWritten() == FALSE)
             {
                 memset((void*)g_cName_C0, 0, sizeof(g_cName_C0));
-                strncpy((char*)g_cName_C0, "0001", sizeof(g_cName_C0) - 1U);
+                strncpy((char*)g_cName_C0, (start_cmd == 2U) ? "0002" : "0001", sizeof(g_cName_C0) - 1U);
                 g_nc_master_fault_reported = 0U;
                 memset(g_sBusAxisDeltaPulse, 0, sizeof(g_sBusAxisDeltaPulse));
                 if (runButtonAPI(0, FALSE) == 1)
