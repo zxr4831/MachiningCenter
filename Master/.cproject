@@ -64,6 +64,7 @@
 									<listOptionValue builtIn="false" value="../Algorithm"/>
 									<listOptionValue builtIn="false" value="../Drivers/Bsp/MPU"/>
 									<listOptionValue builtIn="false" value="../AppMain/Machine"/>
+									<listOptionValue builtIn="false" value="../AppMain/Board"/>
 									<listOptionValue builtIn="false" value="../../CODE/Channel"/>
 <listOptionValue builtIn="false" value="../../CODE/Corner"/>
 <listOptionValue builtIn="false" value="../../CODE/CTrajPlanning"/>
@@ -123,6 +124,7 @@
 					</folderInfo>
 					<sourceEntries>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Algorithm"/>
+						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/Board"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/Machine"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/SOEM"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/USART"/>
@@ -207,6 +209,7 @@
 									<listOptionValue builtIn="false" value="../Algorithm"/>
 									<listOptionValue builtIn="false" value="../Drivers/Bsp/MPU"/>
 									<listOptionValue builtIn="false" value="../AppMain/Machine"/>
+									<listOptionValue builtIn="false" value="../AppMain/Board"/>
 									<listOptionValue builtIn="false" value="../../CODE/Channel"/>
 <listOptionValue builtIn="false" value="../../CODE/Corner"/>
 <listOptionValue builtIn="false" value="../../CODE/CTrajPlanning"/>
@@ -266,6 +269,7 @@
 					</folderInfo>
 					<sourceEntries>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Algorithm"/>
+						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/Board"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/Machine"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/SOEM"/>
 						<entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="AppMain/USART"/>

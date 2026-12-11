@@ -30,6 +30,7 @@
 
 #include "app_usart.h"
 #include "axis_interface.h" /* zxr */
+#include "bsp_io.h"         /* zxr: 板级安全输入采样。 */
 #include "ethernet_test.h"
 #include "machine_control.h" /* zxr: 启动轴执行层，统一装载映射和保护参数。 */
 
@@ -216,6 +217,9 @@ static void ncPrintStatus(void)
            (unsigned int)axis_isBusError(),
            (unsigned long)g_nc_total_cycle_us,
            (unsigned long)g_nc_max_total_cycle_us);
+    printf("[IO] act=0x%03X cfg=0x%03X\r\n",
+           (unsigned int)bsp_io_getActiveMask(),
+           (unsigned int)bsp_io_getConfiguredMask());
 }
 
 static void ncHandleSerialCommand(void)
@@ -328,6 +332,9 @@ int main(void)
     MX_TIM2_Init();
     MX_TIM3_Init();
     /* USER CODE BEGIN 2 */
+    /* zxr: 板级安全输入按 bsp_board_pins.h 初始化，未接线占位项跳过。 */
+    bsp_io_init();
+
     // 延时初始化
     delay_init(400);
 

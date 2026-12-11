@@ -22,6 +22,7 @@
 
 /* USER CODE BEGIN 0 */
 #include "axis_interface.h"  /* zxr */
+#include "bsp_io.h"          /* zxr: 安全输入 1ms 采样。 */
 #include "machine_control.h" /* zxr: 独立主站的整组轴服务入口。 */
 
 /* 解除 <stdbool.h> 的 bool 宏定义，避免与数控内核 common.h 的 typedef signed char bool 冲突。 */
@@ -198,6 +199,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim) // STM32 HAL 库里�
     if (htim->Instance == TIM3) /* zxr: TIM2 不再依靠中断累计秒数。 */
     {
         uint32_t begin = tim_getTimeUs(); // [层3-回调总耗时起点] TIM2（1us/tick），测 TIM3 回调内控制逻辑耗时
+
+        /* zxr: 安全输入在整拍控制前采样消抖，只更新状态，本阶段不参与联锁停机。 */
+        bsp_io_sample();
 
         // 1. EtherCAT 周期性交换数据与整组安全检查
         mc_runCycle();

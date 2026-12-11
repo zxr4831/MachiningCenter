@@ -182,13 +182,23 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 /******************************************************************************************/
 /* 加入以下代码, 支持printf函数, 而不需要选择use MicroLIB */
 
-/* zxr: GCC/Newlib 的 printf 经 syscalls.c 调用此串口输出接口。 */
+/* zxr: GCC/Newlib 的 printf 经 syscalls.c 调用此串口输出接口；单独 '\n' 自动补发 '\r'，适配 Windows 串口助手。 */
 int __io_putchar(int nChar)
 {
+    static int s_nLastChar = 0;
+
+    if (nChar == '\n' && s_nLastChar != '\r')
+    {
+        while ((USART1->ISR & 0X40) == 0)
+        {
+        }
+        USART1->TDR = (uint8_t)'\r';
+    }
     while ((USART1->ISR & 0X40) == 0)
     {
     }
     USART1->TDR = (uint8_t)nChar;
+    s_nLastChar = nChar;
     return nChar;
 }
 
